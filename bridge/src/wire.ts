@@ -68,7 +68,17 @@ export type Action =
 export type ClientMsg =
   | { type: "user_message"; text: string; images?: WireImage[] }
   | { type: "cancel" }
-  | ({ type: "action" } & Action);
+  | ({ type: "action" } & Action)
+  | { type: "ui_confirm_result"; request_id: string; action_id: string | null }
+  | { type: "ui_input_result"; request_id: string; text: string | null };
+
+/** One button of a `ui_confirm` modal (first-party protocol). */
+export interface WireConfirmAction {
+  id: string;
+  label: string;
+  /** "primary" | "default" | "danger"; the client defaults to "default". */
+  kind?: string;
+}
 
 export interface HistoryEvent {
   type: string;
@@ -154,6 +164,10 @@ export type AgentMsg =
   | { type: "subagents_list"; supported: boolean; agents: WireSubagent[] }
   | { type: "subagent_transcript"; id: string; running: boolean; truncated: boolean; entries: WireSubagentEntry[] }
   | { type: "ui_notice"; message: string; level?: string }
+  | { type: "ui_confirm"; request_id: string; title?: string; caption: string; actions: WireConfirmAction[]; timeout_ms?: number }
+  | { type: "ui_confirm_gone"; request_id: string }
+  | { type: "ui_input"; request_id: string; title?: string; caption?: string; placeholder?: string; timeout_ms?: number }
+  | { type: "ui_input_gone"; request_id: string }
   | { type: "error"; code: string; message: string }
   | { type: "key_exchange_ok" };
 

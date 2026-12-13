@@ -477,6 +477,8 @@ fn App() -> impl IntoView {
             }}
             <ErrorBar />
             <LightboxOverlay />
+            <ConfirmOverlay />
+            <InputOverlay />
         </div>
     }
 }
@@ -1871,6 +1873,160 @@ fn LightboxOverlay() -> impl IntoView {
                     </div>
                 }
             })
+        }}
+    }
+}
+
+/// Answer a `ui_confirm` modal: send the clicked button's id (or `None` for
+/// cancel) through the bridge and let the state machine drop the modal.
+fn send_confirm_result(request_id: String, action_id: Option<String>) {
+    if let Some(frame) = driver_mut(|d| {
+        d.send_ui_confirm_result(request_id, action_id)
+            .ok()
+            .flatten()
+    }) {
+        send_on_socket(frame);
+    }
+}
+
+/// Answer a `ui_input` modal: send the typed text (or `None` for cancel).
+fn send_input_result(request_id: String, text: Option<String>) {
+    if let Some(frame) = driver_mut(|d| d.send_ui_input_result(request_id, text).ok().flatten()) {
+        send_on_socket(frame);
+    }
+}
+
+/// First-party protocol input modal (`ui_input` frames): free-text answer
+/// with Send/Cancel (cancel = "no reason given", e.g. plan-loop's
+/// rejection feedback). Rendered once at the App root.
+#[component]
+fn InputOverlay() -> impl IntoView {
+    // The textarea is uncontrolled (leptos has no value binding for
+    // <textarea>): the DOM node is the source of truth, read on Submit.
+    let textarea_ref: NodeRef<Textarea> = NodeRef::new();
+    // Side effect in its OWN reactive computation: when a different input
+    // modal opens, start with an empty field. The view below stays read-only
+    // — writing signals from inside a view computation re-enters the
+    // reactive_graph borrow and panics ("RefCell already borrowed").
+    leptos::prelude::Effect::new(move |prev: Option<String>| {
+        let current = driver()
+            .with(|d| {
+                d.session
+                    .pending_input
+                    .as_ref()
+                    .map(|c| c.request_id.clone())
+            })
+            .unwrap_or_default();
+        // Only (re)clear when the modal actually changed — an unrelated
+        // driver update must not wipe a half-typed answer.
+        if !current.is_empty() && Some(current.clone()) != prev {
+            if let Some(el) = textarea_ref.get() {
+                el.set_value("");
+            }
+        }
+        current
+    });
+    view! {
+        {move || {
+            let Some(c) = driver().with(|d| d.session.pending_input.clone()) else {
+                return ().into_any();
+            };
+            let caption_html = c
+                .caption
+                .clone()
+                .map(|cap| crate::state::render_markdown(&cap));
+            let title = c.title.clone();
+            let rid = c.request_id.clone();
+            let submit_rid = rid.clone();
+            let cancel_rid = rid.clone();
+            let placeholder = c.placeholder.clone().unwrap_or_default();
+            view! {
+                <div class="confirm-overlay">
+                    <div class="confirm-card">
+                        {title
+                            .map(|t| view! { <h3 class="confirm-title">{t}</h3> }.into_any())
+                            .unwrap_or_else(|| ().into_any())}
+                        {caption_html
+                            .map(|html| view! { <div class="confirm-caption" inner_html=html /> }.into_any())
+                            .unwrap_or_else(|| ().into_any())}
+                        <textarea node_ref=textarea_ref class="input-field" placeholder=placeholder />
+                        <div class="confirm-actions">
+                            <button
+                                class="confirm-btn primary"
+                                on:click=move |_| {
+                                    let text =
+                                        textarea_ref.get().map(|el| el.value()).unwrap_or_default();
+                                    send_input_result(submit_rid.clone(), Some(text))
+                                }
+                            >
+                                "Send"
+                            </button>
+                            <button
+                                class="confirm-btn default"
+                                on:click=move |_| send_input_result(cancel_rid.clone(), None)
+                            >
+                                "Cancel"
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            }
+            .into_any()
+        }}
+    }
+}
+
+/// First-party protocol modal (`ui_confirm` frames): a confirmation with a
+/// markdown caption and buttons — e.g. plan-loop's Approve/Reject on the
+/// phone. Rendered once at the App root so it overlays the whole app.
+#[component]
+fn ConfirmOverlay() -> impl IntoView {
+    view! {
+        {move || {
+            let Some(c) = driver().with(|d| d.session.pending_confirm.clone()) else {
+                return ().into_any();
+            };
+            let caption_html = crate::state::render_markdown(&c.caption);
+            let title = c.title.clone();
+            let rid = c.request_id.clone();
+            let buttons: Vec<_> = c
+                .actions
+                .iter()
+                .map(|a| {
+                    let (rid, aid) = (rid.clone(), a.id.clone());
+                    let kind = a.kind.clone().unwrap_or_else(|| "default".to_string());
+                    let label = a.label.clone();
+                    view! {
+                        <button
+                            class=format!("confirm-btn {kind}")
+                            on:click=move |_| send_confirm_result(rid.clone(), Some(aid.clone()))
+                        >
+                            {label}
+                        </button>
+                    }
+                    .into_any()
+                })
+                .collect();
+            view! {
+                <div class="confirm-overlay">
+                    <div class="confirm-card">
+                        {title
+                            .map(|t| view! { <h3 class="confirm-title">{t}</h3> }.into_any())
+                            .unwrap_or_else(|| ().into_any())}
+                        <div class="confirm-caption" inner_html=caption_html />
+                        <div class="confirm-actions">
+                            {buttons}
+                            <button
+                                class="confirm-btn default"
+                                on:click=move |_| send_confirm_result(rid.clone(), None)
+                            >
+                                "Cancel"
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            }
+            .into_any()
         }}
     }
 }

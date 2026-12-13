@@ -66,6 +66,23 @@ pub enum ClientMsg {
     Cancel,
     /// Run a session action.
     Action(Action),
+    /// Answer to a `ui_confirm` request the bridge relayed (first-party
+    /// protocol, see `bridge/src/firstparty/`): the clicked button's id, or
+    /// `None`/absent when the modal was cancelled.
+    UiConfirmResult {
+        /// Correlates with the `ui_confirm` frame's `request_id`.
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action_id: Option<String>,
+    },
+    /// Answer to a `ui_input` request: the typed text, or `None`/absent for
+    /// cancel (extensions treat cancel as "no answer given").
+    UiInputResult {
+        /// Correlates with the `ui_input` frame's `request_id`.
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
 }
 
 /// Bridge → client payloads.
@@ -179,6 +196,47 @@ pub enum AgentMsg {
         #[serde(default = "default_notice_level")]
         level: String,
     },
+    /// First-party protocol request (bridge → client): show a confirmation
+    /// modal. The requesting extension chose `request_id` (the modal id) and
+    /// the button ids; the client answers with a `ui_confirm_result` frame
+    /// carrying the clicked button id. Ephemeral: never enters history.
+    UiConfirm {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Markdown caption (rendered as untrusted content).
+        caption: String,
+        actions: Vec<WireConfirmAction>,
+        /// Optional auto-cancel after this many ms (the bridge enforces it
+        /// too, so a forgotten modal cannot linger forever).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
+    },
+    /// The `ui_confirm` modal is no longer pending (answered elsewhere,
+    /// cancelled by the extension, timed out, or session shutdown):
+    /// clients close it when `request_id` matches.
+    UiConfirmGone { request_id: String },
+    /// First-party protocol request (bridge → client): show a free-text
+    /// input modal (e.g. plan-loop's rejection feedback). Same envelope
+    /// rules as `UiConfirm`; the client answers with `ui_input_result`
+    /// carrying the typed text or `None` for cancel. Ephemeral.
+    UiInput {
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        /// Optional markdown caption above the field (e.g. the rejected plan).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
+        /// Textarea placeholder / field hint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placeholder: Option<String>,
+        /// Optional auto-cancel after this many ms (bridge enforces it too).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_ms: Option<u64>,
+    },
+    /// The `ui_input` modal is no longer pending (answered elsewhere,
+    /// cancelled, timed out, session shutdown): close it client-side.
+    UiInputGone { request_id: String },
     /// Error notification.
     Error { code: String, message: String },
     /// Bridge → client: sealed-box session established (sent plaintext,
@@ -200,6 +258,18 @@ pub struct WireCommand {
     pub description: Option<String>,
     /// `extension` | `prompt` | `skill`.
     pub source: String,
+}
+
+/// One button of a `ui_confirm` modal (first-party protocol).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WireConfirmAction {
+    /// Stable id; reported back in `ui_confirm_result.action_id`.
+    pub id: String,
+    /// Button label, e.g. `"Approve plan"`.
+    pub label: String,
+    /// `primary` | `default` | `danger`; the client defaults to `default`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 /// One subagent in the roster (the subset of pi-subagents' `SubagentInfo`
@@ -613,5 +683,112 @@ mod tests {
         let inner: Inner =
             serde_json::from_str(r#"{"type":"agent_done","aborted":false}"#).unwrap();
         assert!(matches!(inner, Inner::Agent(AgentMsg::AgentDone { .. })));
+    }
+
+    #[test]
+    fn ui_confirm_roundtrip() {
+        let m = AgentMsg::UiConfirm {
+            request_id: "planloop:approve:tc1".into(),
+            title: Some("Approve plan?".into()),
+            caption: "# Plan".into(),
+            actions: vec![
+                WireConfirmAction {
+                    id: "approve".into(),
+                    label: "Yes".into(),
+                    kind: Some("primary".into()),
+                },
+                WireConfirmAction {
+                    id: "reject".into(),
+                    label: "No".into(),
+                    kind: None,
+                },
+            ],
+            timeout_ms: None,
+        };
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(json.contains("\"type\":\"ui_confirm\""));
+        assert_eq!(serde_json::from_str::<AgentMsg>(&json).unwrap(), m);
+        // Optional fields absent on the wire still deserialize.
+        let bare: AgentMsg = serde_json::from_str(
+            r#"{"type":"ui_confirm","request_id":"x","caption":"c","actions":[]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            bare,
+            AgentMsg::UiConfirm {
+                title: None,
+                timeout_ms: None,
+                ..
+            }
+        ));
+        let gone = AgentMsg::UiConfirmGone {
+            request_id: "x".into(),
+        };
+        let json = serde_json::to_string(&gone).unwrap();
+        assert_eq!(json, r#"{"type":"ui_confirm_gone","request_id":"x"}"#);
+        assert_eq!(serde_json::from_str::<AgentMsg>(&json).unwrap(), gone);
+    }
+
+    #[test]
+    fn ui_input_roundtrip() {
+        let m = AgentMsg::UiInput {
+            request_id: "planloop:feedback:tc1".into(),
+            title: Some("Plan rejected — what should change?".into()),
+            caption: None,
+            placeholder: Some("Type a reason…".into()),
+            timeout_ms: None,
+        };
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(json.contains("\"type\":\"ui_input\""));
+        assert_eq!(serde_json::from_str::<AgentMsg>(&json).unwrap(), m);
+        let bare: AgentMsg =
+            serde_json::from_str(r#"{"type":"ui_input","request_id":"x"}"#).unwrap();
+        assert!(matches!(bare, AgentMsg::UiInput { title: None, .. }));
+        let gone = AgentMsg::UiInputGone {
+            request_id: "x".into(),
+        };
+        let json = serde_json::to_string(&gone).unwrap();
+        assert_eq!(json, r#"{"type":"ui_input_gone","request_id":"x"}"#);
+        assert_eq!(serde_json::from_str::<AgentMsg>(&json).unwrap(), gone);
+    }
+
+    #[test]
+    fn ui_input_result_roundtrip() {
+        let m = ClientMsg::UiInputResult {
+            request_id: "planloop:feedback:tc1".into(),
+            text: Some("make phase 2 shorter".into()),
+        };
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(json.contains("\"type\":\"ui_input_result\""));
+        assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), m);
+        let cancel: ClientMsg =
+            serde_json::from_str(r#"{"type":"ui_input_result","request_id":"x"}"#).unwrap();
+        assert!(matches!(
+            cancel,
+            ClientMsg::UiInputResult { text: None, .. }
+        ));
+    }
+
+    #[test]
+    fn ui_confirm_result_roundtrip() {
+        let m = ClientMsg::UiConfirmResult {
+            request_id: "planloop:approve:tc1".into(),
+            action_id: Some("approve".into()),
+        };
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(json.contains("\"type\":\"ui_confirm_result\""));
+        assert_eq!(serde_json::from_str::<ClientMsg>(&json).unwrap(), m);
+        // Cancel: null (or absent) action id.
+        let cancel: ClientMsg = serde_json::from_str(
+            r#"{"type":"ui_confirm_result","request_id":"x","action_id":null}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            cancel,
+            ClientMsg::UiConfirmResult {
+                action_id: None,
+                ..
+            }
+        ));
     }
 }

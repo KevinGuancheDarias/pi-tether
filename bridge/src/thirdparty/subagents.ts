@@ -2,6 +2,14 @@
  * Subagents viewer: roster + full transcripts of the session's
  * pi-subagents (github.com/tintinweb/pi-subagents).
  *
+ * THIRD-PARTY ADAPTER: pi-subagents is an extension outside our control.
+ * This module only adapts to its public channels (`subagents:*`) — never
+ * change it to demand PiTether-specific behavior from the other extension.
+ * PiTether's own (first-party) namespace is `pi-tether:`; see
+ * `thirdparty/README.md` and AGENTS.md for the policy. If a pi-subagents
+ * capability becomes critical (e.g. basic subagent control), implement it
+ * first-party in the bridge instead of deepening this coupling.
+ *
  * pi-subagents is NEVER imported — the bridge has zero runtime deps and a
  * separate module root. Everything goes over the `pi.events` bus, exactly
  * as documented in pi-subagents' docs/rpc.md:
@@ -19,7 +27,7 @@
  */
 import { readFileSync } from "node:fs";
 
-import type { WireSubagent, WireSubagentEntry } from "./wire.ts";
+import type { WireSubagent, WireSubagentEntry } from "../wire.ts";
 
 /** Per-text cap, mirroring the tool-result truncation in index.ts. */
 export const MAX_TEXT_CHARS = 4000;

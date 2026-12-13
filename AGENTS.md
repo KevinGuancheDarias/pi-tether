@@ -129,6 +129,35 @@ if ever needed, is just `pi --mode rpc` with the same extension loaded inside.
   Don't set per-repo identity overrides.
 - Keep artifacts grouped: bridge work in `bridge/`, relay in its crate dir, docs in
   `docs/` (ADRs live there per the plan).
+- **Extension interop namespace: `pi-tether` (owner decision).** Pi extensions can
+  only talk to each other through the shared `pi.events` bus (there is no
+  addressed/direct messaging — see Pi's `docs/extensions.md`). Any channel an
+  external extension uses to interact with the PiTether bridge MUST be prefixed
+  `pi-tether:` (e.g. `pi-tether:command`); never squat on other extensions'
+  namespaces (`subagents:*` belongs to pi-subagents — the bridge adapts to it
+  from `bridge/src/thirdparty/`).
+  Bus semantics to respect: fire-and-forget (async handlers not awaited, no return
+  values, handlers run in load order), **no sender identity** (validate payloads —
+  a `from` field is forgeable), and the bus does not survive `/reload`, `/new`,
+  `/resume`, `/fork`. Full how-to: README.md § "Interop: talking to PiTether from
+  other extensions".
+- **First-party vs third-party extensions (owner decision).** `pi-tether:*` is
+  the first-party namespace — ours to evolve; PiTether **prefers** extensions
+  to integrate by talking to it directly on those channels. The protocol
+  definition lives in `bridge/src/firstparty/` (types + spec, **no
+  extensions**): `-notice` custom messages become ephemeral PWA toasts
+  (implemented), and `pi-tether:request`/`pi-tether:response` request/response
+  (spec'd) with the reference feature `ui.confirm` — extension-chosen modal id
+  + button ids, response carries the clicked button id, `ok:false`/`no_client`
+  fallback to the extension's native terminal UI. plan-loop (ours, lives
+  outside this repo) is the reference consumer. Third-party
+  extensions we can't control (pi-subagents today) live behind **read-only
+  adapters in `bridge/src/thirdparty/`** (policy in its README.md): adapt to
+  the other extension's public channels, feature-detect, degrade gracefully,
+  and never change the adapters to demand PiTether-specific behavior from
+  them. If a third-party capability becomes **critical** (e.g. basic subagent
+  control), implement it **first-party in the bridge** instead of deepening
+  the coupling.
 
 ## Verification policy (owner decision, 2026-12-11)
 

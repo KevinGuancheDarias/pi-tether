@@ -145,6 +145,39 @@
       }
       .lightbox img { max-width: 95vw; max-height: 95vh; object-fit: contain; }
 
+      /* First-party protocol confirmation modal (ui_confirm frames). */
+      .confirm-overlay {
+        position: fixed; inset: 0; z-index: 1000;
+        background: rgba(0, 0, 0, 0.7);
+        display: flex; align-items: center; justify-content: center;
+      }
+      .confirm-card {
+        background: var(--panel); border: 1px solid #30363d; border-radius: 10px;
+        padding: 16px 18px; max-width: min(600px, 92vw); max-height: 82vh;
+        overflow: auto;
+      }
+      .confirm-title { margin: 0 0 8px; font-size: 15px; }
+      .confirm-caption { font-size: 14px; }
+      .confirm-caption p, .confirm-caption ul, .confirm-caption ol { margin: 0 0 8px; }
+      .confirm-caption h1, .confirm-caption h2, .confirm-caption h3 { font-size: 15px; margin: 10px 0 6px; }
+      .confirm-caption code { background: var(--panel-2); padding: 1px 4px; border-radius: 4px; }
+      .confirm-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+      .confirm-btn {
+        border: 1px solid #30363d; background: var(--panel-2); color: var(--text);
+        border-radius: 6px; padding: 6px 16px; cursor: pointer; font-size: 14px;
+      }
+      .confirm-btn:hover { border-color: var(--accent); }
+      .confirm-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+      .confirm-btn.danger { border-color: var(--err); color: var(--err); }
+      .input-field {
+        width: 100%; min-height: 76px; margin-top: 4px;
+        background: var(--bg); color: var(--text);
+        border: 1px solid #30363d; border-radius: 6px; padding: 8px 10px;
+        font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+        resize: vertical;
+      }
+      .input-field:focus { outline: none; border-color: var(--accent); }
+
       .thinking {
         background: var(--panel); border: 1px solid #30363d;
         border-radius: 8px; padding: 6px 10px; font-size: 13px;

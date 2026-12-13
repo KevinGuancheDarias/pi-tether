@@ -11,8 +11,8 @@ import {
   MAX_TEXT_CHARS,
   MAX_TRANSCRIPT_ENTRIES,
   type SubagentEventBus,
-} from "../src/subagents.ts";
-import type { WireSubagent } from "../src/wire.ts";
+} from "../../src/thirdparty/subagents.ts";
+import type { WireSubagent } from "../../src/wire.ts";
 
 /** Tiny in-process event bus stand-in for `pi.events`. */
 class FakeBus implements SubagentEventBus {

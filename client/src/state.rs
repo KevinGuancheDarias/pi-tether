@@ -5,8 +5,8 @@
 
 use pitether_protocol::frames::{Body, Control, RoomInfo, To};
 use pitether_protocol::messages::{
-    AgentMsg, ClientMsg, HistoryEvent, WireCommand, WireImage, WireModel, WireSubagent,
-    WireSubagentEntry,
+    AgentMsg, ClientMsg, HistoryEvent, WireCommand, WireConfirmAction, WireImage, WireModel,
+    WireSubagent, WireSubagentEntry,
 };
 use pitether_protocol::sealed::{EphemeralKeyPair, SharedKey, seal};
 use pitether_protocol::{Frame, Result as ProtoResult};
@@ -77,6 +77,32 @@ pub struct Notice {
     pub level: String,
 }
 
+/// A pending `ui_confirm` modal (first-party interop protocol: the bridge
+/// relayed an extension's request). Ephemeral: cleared when answered,
+/// when the bridge reports it gone (`ui_confirm_gone`), or on disconnect.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingConfirm {
+    /// The requesting extension's modal id; echoed in the answer frame.
+    pub request_id: String,
+    pub title: Option<String>,
+    /// Markdown caption (rendered as untrusted content).
+    pub caption: String,
+    pub actions: Vec<WireConfirmAction>,
+}
+
+/// A pending `ui_input` modal (first-party interop protocol): free-text
+/// answer with cancel. Ephemeral, same lifecycle rules as `PendingConfirm`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingInput {
+    /// The requesting extension's modal id; echoed in the answer frame.
+    pub request_id: String,
+    pub title: Option<String>,
+    /// Optional markdown caption above the field.
+    pub caption: Option<String>,
+    /// Textarea placeholder / field hint.
+    pub placeholder: Option<String>,
+}
+
 /// The full chat/session state.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Session {
@@ -136,6 +162,12 @@ pub struct Session {
     /// The currently displayed UI notice toast (ephemeral: cleared on
     /// dismiss / auto-dismiss timer, never persisted or replayed).
     pub notice: Option<Notice>,
+    /// The `ui_confirm` modal currently displayed (if any); see
+    /// `PendingConfirm`.
+    pub pending_confirm: Option<PendingConfirm>,
+    /// The `ui_input` modal currently displayed (if any); see
+    /// `PendingInput`.
+    pub pending_input: Option<PendingInput>,
     /// Monotonic counter used to synthesize turn ids when the wire gives
     /// us none (deterministic — no RNG — so tests stay reproducible).
     pub id_seq: u64,
@@ -299,6 +331,11 @@ impl Driver {
     pub fn on_disconnected(&mut self) {
         self.session.status = ConnStatus::Disconnected;
         self.attempts = self.attempts.saturating_add(1);
+        // Modals relayed over this connection are stale; the bridge settles
+        // them (timeout / session end) on its side and re-snapshots on
+        // reconnect.
+        self.session.pending_confirm = None;
+        self.session.pending_input = None;
     }
 
     /// Build the `login` control frame.
@@ -474,6 +511,35 @@ impl Driver {
     pub fn send_cancel(&mut self) -> ProtoResult<Option<String>> {
         let ct = serde_json::to_value(ClientMsg::Cancel)?;
         Ok(Some(self.send_to_bridge(&ct, None)?))
+    }
+
+    /// Answer a `ui_confirm` modal (first-party protocol): send the clicked
+    /// button's id (or `None` for cancel) and drop the modal.
+    pub fn send_ui_confirm_result(
+        &mut self,
+        request_id: String,
+        action_id: Option<String>,
+    ) -> ProtoResult<Option<String>> {
+        let ct = serde_json::to_value(ClientMsg::UiConfirmResult {
+            request_id,
+            action_id,
+        })?;
+        let frame = self.send_to_bridge(&ct, None)?;
+        self.session.pending_confirm = None;
+        Ok(Some(frame))
+    }
+
+    /// Answer a `ui_input` modal (first-party protocol): send the typed
+    /// text (or `None` for cancel) and drop the modal.
+    pub fn send_ui_input_result(
+        &mut self,
+        request_id: String,
+        text: Option<String>,
+    ) -> ProtoResult<Option<String>> {
+        let ct = serde_json::to_value(ClientMsg::UiInputResult { request_id, text })?;
+        let frame = self.send_to_bridge(&ct, None)?;
+        self.session.pending_input = None;
+        Ok(Some(frame))
     }
 
     pub fn send_action(
@@ -919,6 +985,60 @@ impl Driver {
                     level: level.clone(),
                 });
                 vec![Effect::ShowNotice { message, level }]
+            }
+            AgentMsg::UiConfirm {
+                request_id,
+                title,
+                caption,
+                actions,
+                timeout_ms: _, // the bridge enforces the timeout
+            } => {
+                // Ephemeral, last-wins: one modal at a time is enough for v0.
+                self.session.pending_confirm = Some(PendingConfirm {
+                    request_id,
+                    title,
+                    caption,
+                    actions,
+                });
+                Vec::new()
+            }
+            AgentMsg::UiConfirmGone { request_id } => {
+                if self
+                    .session
+                    .pending_confirm
+                    .as_ref()
+                    .is_some_and(|c| c.request_id == request_id)
+                {
+                    self.session.pending_confirm = None;
+                }
+                Vec::new()
+            }
+            AgentMsg::UiInput {
+                request_id,
+                title,
+                caption,
+                placeholder,
+                timeout_ms: _, // the bridge enforces the timeout
+            } => {
+                // Ephemeral, last-wins: one modal at a time is enough for v0.
+                self.session.pending_input = Some(PendingInput {
+                    request_id,
+                    title,
+                    caption,
+                    placeholder,
+                });
+                Vec::new()
+            }
+            AgentMsg::UiInputGone { request_id } => {
+                if self
+                    .session
+                    .pending_input
+                    .as_ref()
+                    .is_some_and(|c| c.request_id == request_id)
+                {
+                    self.session.pending_input = None;
+                }
+                Vec::new()
             }
             AgentMsg::ActionOk { action, data } => {
                 match action.as_str() {
@@ -2380,6 +2500,130 @@ mod tests {
     }
 
     #[test]
+    fn ui_confirm_shows_modal_and_result_frame_closes_it() {
+        let mut d = Driver::new();
+        d.handle_text(&bridge_frame(
+            "c1",
+            None,
+            &json!({
+                "type": "ui_confirm",
+                "request_id": "planloop:approve:tc1",
+                "title": "Approve plan?",
+                "caption": "# Plan",
+                "actions": [
+                    {"id": "approve", "label": "Yes", "kind": "primary"},
+                    {"id": "reject", "label": "No"}
+                ]
+            }),
+            None,
+        ));
+        let c = d.session.pending_confirm.clone().expect("modal shown");
+        assert_eq!(c.request_id, "planloop:approve:tc1");
+        assert_eq!(c.title.as_deref(), Some("Approve plan?"));
+        assert_eq!(c.actions.len(), 2);
+
+        // Answering sends the frame and closes the modal.
+        let frame = d
+            .send_ui_confirm_result(c.request_id.clone(), Some("approve".into()))
+            .unwrap()
+            .expect("encoded frame");
+        assert!(frame.contains("ui_confirm_result"));
+        assert!(frame.contains("\"action_id\":\"approve\""));
+        assert!(d.session.pending_confirm.is_none());
+
+        // A gone frame for another id is ignored; for the open one it closes.
+        d.handle_text(&bridge_frame(
+            "c2",
+            None,
+            &json!({"type": "ui_confirm_gone", "request_id": "other"}),
+            None,
+        ));
+        d.handle_text(&bridge_frame(
+            "c3",
+            None,
+            &json!({"type": "ui_confirm", "request_id": "x", "caption": "c", "actions": [{"id": "a", "label": "A"}]}),
+            None,
+        ));
+        assert!(d.session.pending_confirm.is_some());
+        d.handle_text(&bridge_frame(
+            "c4",
+            None,
+            &json!({"type": "ui_confirm_gone", "request_id": "x"}),
+            None,
+        ));
+        assert!(d.session.pending_confirm.is_none());
+
+        // Disconnect clears a stale modal too.
+        d.handle_text(&bridge_frame(
+            "c5",
+            None,
+            &json!({"type": "ui_confirm", "request_id": "y", "caption": "c", "actions": [{"id": "a", "label": "A"}]}),
+            None,
+        ));
+        d.on_disconnected();
+        assert!(d.session.pending_confirm.is_none());
+    }
+
+    #[test]
+    fn ui_input_shows_modal_and_result_frame_closes_it() {
+        let mut d = Driver::new();
+        d.handle_text(&bridge_frame(
+            "i1",
+            None,
+            &json!({
+                "type": "ui_input",
+                "request_id": "planloop:feedback:tc1",
+                "title": "Plan rejected — what should change?",
+                "placeholder": "Type a reason…"
+            }),
+            None,
+        ));
+        let c = d.session.pending_input.clone().expect("input modal shown");
+        assert_eq!(c.request_id, "planloop:feedback:tc1");
+        assert_eq!(c.placeholder.as_deref(), Some("Type a reason…"));
+
+        let frame = d
+            .send_ui_input_result(c.request_id.clone(), Some("make phase 2 shorter".into()))
+            .unwrap()
+            .expect("encoded frame");
+        assert!(frame.contains("ui_input_result"));
+        assert!(frame.contains("make phase 2 shorter"));
+        assert!(d.session.pending_input.is_none());
+
+        // A gone frame for another id is ignored; for the open one it closes.
+        d.handle_text(&bridge_frame(
+            "i2",
+            None,
+            &json!({"type": "ui_input", "request_id": "y", "title": "t"}),
+            None,
+        ));
+        d.handle_text(&bridge_frame(
+            "i3",
+            None,
+            &json!({"type": "ui_input_gone", "request_id": "other"}),
+            None,
+        ));
+        assert!(d.session.pending_input.is_some());
+        d.handle_text(&bridge_frame(
+            "i4",
+            None,
+            &json!({"type": "ui_input_gone", "request_id": "y"}),
+            None,
+        ));
+        assert!(d.session.pending_input.is_none());
+
+        // Disconnect clears a stale modal too.
+        d.handle_text(&bridge_frame(
+            "i5",
+            None,
+            &json!({"type": "ui_input", "request_id": "z", "title": "t"}),
+            None,
+        ));
+        d.on_disconnected();
+        assert!(d.session.pending_input.is_none());
+    }
+
+    #[test]
     fn ui_notice_level_defaults_to_info_and_error_surfaces() {
         let mut d = Driver::new();
         // Missing level → serde default "info".
@@ -3116,27 +3360,5 @@ mod tests {
         assert!(d.session.last_error.is_some());
         d.handle_text("{\"type\":\"control\",\"body\":{\"kind\":\"nonsense\"}}");
         assert!(d.session.last_error.is_some());
-    }
-}
-
-#[cfg(test)]
-mod probe_tmp {
-    use super::*;
-    #[test]
-    fn probe_apply_history_on_real_replay() {
-        let raw = std::fs::read_to_string("/tmp/replay.json").unwrap();
-        let events: Vec<HistoryEvent> = serde_json::from_str(&raw).unwrap();
-        let mut s = Session::default();
-        apply_history(&mut s, &events);
-        eprintln!("turns: {}", s.turns.len());
-        for (i, t) in s.turns.iter().enumerate() {
-            eprintln!(
-                "turn {i}: tools={} thinking={} assistant_start={:?} user={:?}",
-                t.tool_calls.len(),
-                t.thinking.len(),
-                t.assistant.chars().take(50).collect::<String>(),
-                t.user_text.chars().take(30).collect::<String>()
-            );
-        }
     }
 }

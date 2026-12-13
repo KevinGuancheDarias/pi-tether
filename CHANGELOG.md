@@ -10,6 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Documented the inter-extension namespace: `pi-tether`.** README and
+  AGENTS.md now define how other Pi extensions interact with the bridge over
+  Pi's shared `pi.events` bus: every channel must be prefixed `pi-tether:`,
+  with the bus caveats spelled out (fire-and-forget, no sender identity —
+  payloads must be validated, no survival across `/reload`/`/new`/`/resume`/
+  `/fork`). Docs-only; no bridge behavior change yet — the bridge will expose
+  `pi-tether:*` integration points additively later.
+
 - **Images in the remote UI, both directions.** The PWA now renders image
   attachments as real thumbnails (click to enlarge in a lightbox) in the
   transcript — user uploads from the replayed history included, not just the
@@ -38,6 +46,53 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   telling the model to show or describe the image inline instead — the user
   is at the Pi terminal there. New/reloaded sessions start conservative
   (flag reset at `session_start`).
+
+- **First-party / third-party extension split.** The pi-subagents integration
+  moved to `bridge/src/thirdparty/` — a read-only adapter for an extension
+  outside our control (pure move, no behavior change; bridge tests +
+  typecheck green). Docs codify the policy (README § Interop, AGENTS.md):
+  PiTether prefers direct integration on its first-party `pi-tether:`
+  namespace; third-party capabilities are adapted best-effort from their
+  public channels, and anything critical (e.g. basic subagent control) gets
+  implemented first-party in the bridge instead of deepening the coupling.
+
+- **First-party interop protocol scaffold (`bridge/src/firstparty/`).**
+  Protocol folder (types + spec, no extensions): `-notice` custom messages
+  mirrored as ephemeral PWA toasts (implemented), plus a request/response
+  protocol on the shared bus (`pi-tether:request`/`pi-tether:response`,
+  correlated by an extension-chosen modal id) with the reference feature
+  `ui.confirm` — markdown-caption modal with buttons returning the clicked
+  button id, `ok:false`/`no_client` fallback to the extension's native
+  terminal UI. plan-loop (ours) is the reference consumer. Spec + types
+  only; the bridge/PWA relay lands in the next MINOR.
+
+- **`ui.input` end-to-end: free-text modals with cancel (additive MINOR).**
+  Second first-party protocol feature after `ui.confirm`: wire frames
+  `ui_input` / `ui_input_gone` / `ui_input_result`; the bridge relay
+  (`firstparty/ui.ts`, renamed from `confirm.ts`) validates, snapshots and
+  settles it like confirms; the PWA shows a textarea modal with Send/Cancel.
+  plan-loop (separate repo) races it against the native rejection-feedback
+  input — first answer wins, phone cancel = "no reason given".
+
+- **`ui.confirm` end-to-end: an extension can pop a confirmation modal on
+  the phone (first-party protocol, additive MINOR).** Wire: new
+  `ui_confirm` / `ui_confirm_gone` frames (bridge → client) and
+  `ui_confirm_result` (client → bridge). Bridge: `firstparty/confirm.ts`
+  relays `pi-tether:request` to connected clients (validated + size-capped),
+  keeps requests pending with zero clients so late joiners get the snapshot,
+  settles first-answer-wins, enforces `timeout_ms`, and answers
+  `cancelled` / timeouts / session-end on the bus. PWA:
+  a modal with markdown caption, buttons and an implicit cancel. plan-loop
+  (separate repo, ours) mirrors its Approve/Reject through the protocol —
+  both places show the prompt, first answer wins, and sessions without a
+  bridge behave exactly as before. Pending modals are snapshotted to clients
+  that connect/reconnect mid-wait (late tab, F5), so the question survives a
+  page reload — and are session-scoped, not socket-scoped: a transient
+  disconnect never settles a modal (cancelling on last-client-left raced the
+  F5 reconnect and killed the snapshot). Covered by a new Playwright spec
+  (`test-lab/e2e/modal.spec.js`) with a lab-only trigger extension. Also removed a leftover `probe_tmp`
+  debug test that read `/tmp/replay.json` and broke `cargo test
+  --workspace` on machines without that file.
 
 ### Fixed
 

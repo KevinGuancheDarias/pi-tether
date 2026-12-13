@@ -45,7 +45,8 @@ import {
   truncate,
 } from "./history.ts";
 import { validateImage, validateImages, IMAGE_MIME_BY_EXT, extractToolResultImages } from "./images.ts";
-import { SubagentViewer } from "./subagents.ts";
+import { SubagentViewer } from "./thirdparty/subagents.ts";
+import { UiRelay } from "./firstparty/ui.ts";
 import { openJson, sealJson, sharedSecret } from "./crypto.ts";
 import {
   asEnvelope,
@@ -201,6 +202,21 @@ const broadcast = (msg: AgentMsg, inReplyTo?: string): void => {
   }
 };
 
+/**
+ * First-party interop protocol relay (pi-tether:* bus channels ↔ ui_confirm /
+ * ui_input wire frames). Deps are injectable for unit tests; see
+ * firstparty/ui.ts and firstparty/README.md for the protocol.
+ */
+const uiRelay = new UiRelay({
+  clientCount: () => clients.size,
+  broadcast: (frame) => broadcast(frame),
+  setTimer: (fn, ms) => {
+    const handle = setTimeout(fn, ms);
+    return { clear: () => clearTimeout(handle) };
+  },
+  log,
+});
+
 const setStatus = (text: string): void => {
   try {
     ctxRef?.ui.setStatus("pitether", text);
@@ -309,6 +325,28 @@ const handleClientMsg = (env: Envelope): void => {
     }
     case "action": {
       void handleAction(msg, env);
+      return;
+    }
+    case "ui_confirm_result": {
+      // First-party protocol: a client clicked a button on a ui.confirm
+      // modal; first answer wins (see firstparty/ui.ts).
+      if (typeof msg.request_id === "string") {
+        uiRelay.handleConfirmResult(
+          msg.request_id,
+          typeof msg.action_id === "string" ? msg.action_id : null,
+        );
+      }
+      return;
+    }
+    case "ui_input_result": {
+      // First-party protocol: a client submitted (or cancelled) a ui.input
+      // modal; first answer wins.
+      if (typeof msg.request_id === "string") {
+        uiRelay.handleInputResult(
+          msg.request_id,
+          typeof msg.text === "string" ? msg.text : null,
+        );
+      }
       return;
     }
     default: {
@@ -600,6 +638,9 @@ export default function (pi: ExtensionAPI) {
     // Re-attach on every (re)start — a session replacement brings a fresh
     // pi instance with its own event bus.
     viewer.attach(pi.events, { onRosterChange: scheduleRosterBroadcast, log });
+    // First-party protocol (pi-tether:request/response/cancel): a fresh pi
+    // instance brings a fresh bus, so re-attach on every (re)start.
+    uiRelay.attach(pi.events);
     // Refresh the thinking-display default on every (re)start: the owner
     // may have toggled hideThinkingBlock in Pi's settings since.
     thinkingDefaultExpanded = pi.getSettings().hideThinkingBlock !== true;
@@ -674,6 +715,12 @@ export default function (pi: ExtensionAPI) {
             type: "thinking_config",
             default_expanded: thinkingDefaultExpanded,
           });
+          // Snapshot pending ui.confirm modals (first-party protocol): a
+          // client that joins or reconnects mid-wait (late tab, F5) still
+          // sees what the terminal is asking.
+          for (const frame of uiRelay.pendingFrames()) {
+            sendToClient(control.client, frame);
+          }
         } else if (control.kind === "client_left") {
           // The client moved to another room (or vanished): drop its
           // sealed-session state so a later id reuse never inherits a
@@ -747,6 +794,8 @@ export default function (pi: ExtensionAPI) {
       // The subagents roster belongs to the outgoing session: the fresh
       // pi instance re-attaches (and re-discovers) from scratch.
       viewer.reset();
+      // Pending ui.confirm modals belong to the outgoing session too.
+      uiRelay.reset();
       ctxRef = null;
       return;
     }
@@ -756,6 +805,7 @@ export default function (pi: ExtensionAPI) {
     started = false;
     ctxRef = null;
     viewer.reset();
+    uiRelay.dispose();
     ownership.release();
   });
 

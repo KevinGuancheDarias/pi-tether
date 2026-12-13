@@ -85,6 +85,60 @@ ChaCha20-Poly1305, fresh salt per frame). The client shows a 🔒 badge once the
 key exchange completes; without it (bridge offline at login, or debugging) the
 session runs plaintext v1.
 
+### Interop: talking to PiTether from other extensions
+
+Pi extensions communicate through one shared event bus — `pi.events` (see Pi's
+`docs/extensions.md`); there is no addressed/direct messaging between
+extensions. PiTether distinguishes two kinds of integration:
+
+**First-party — the `pi-tether:` namespace and the protocol in
+`bridge/src/firstparty/` (preferred).** That folder holds no extensions —
+just the protocol cooperating extensions (ours, e.g. plan-loop) use to talk
+to the bridge; **every channel it uses is namespaced `pi-tether:`**, a
+namespace ours to evolve (changes follow semver, additive = MINOR). Two
+surfaces:
+
+- **Notices (implemented):** post a custom message whose `customType` ends
+  in `-notice` (e.g. `planloop-notice`) and the bridge mirrors it to the
+  phone as an ephemeral toast — never to the LLM or the replay history.
+- **Requests (implemented):** emit on `pi-tether:request` with an
+  extension-chosen **modal id**; the bridge surfaces it in the PWA and the
+  answer comes back on `pi-tether:response`. Feature `ui.confirm`: a
+  confirmation modal with a markdown caption and buttons, the response
+  carrying the **clicked button's id** — plan-loop shows the plan with
+  **Approve / Reject** on the phone, so the waiting state shows in both
+  places. Feature `ui.input`: a free-text modal with a textarea and a
+  **Cancel** button (the response carries the typed text) — plan-loop uses
+  it for the rejection feedback, so a phone-only user can type a reason. With no client connected the bridge keeps the request
+  pending (the extension falls back to its native terminal UI, and a client
+  that joins later still gets the modal); if the user answers in one place
+  first, the other closes (the extension cancels via `pi-tether:cancel`, the
+  bridge broadcasts `ui_confirm_gone`).
+
+**Third-party — adapters for extensions we don't control.** When an extension
+doesn't speak `pi-tether:` but its data is still valuable (e.g. pi-subagents'
+`subagents:*` channels power the subagents viewer), the bridge adapts to its
+*public, documented* channels through read-only adapters in
+`bridge/src/thirdparty/`: best-effort, feature-detected, degrading gracefully,
+and never modified to demand PiTether-specific behavior from the other side.
+If such a capability becomes **critical** (e.g. basic subagent control),
+PiTether implements it first-party instead of deepening the coupling.
+
+Bus caveats (Pi semantics, not PiTether-specific):
+
+- **Fire-and-forget:** emits are not awaited and carry no return value;
+  handlers run in extension load order, then registration order.
+- **No sender identity:** any extension can emit on any channel and fake a
+  `from` field. Treat `pi-tether:*` payloads as untrusted input — the bridge
+  validates them like any other remote command.
+- **Nothing survives the session lifecycle:** on `/reload`, `/new`, `/resume`
+  and `/fork` extensions are torn down and rebound
+  (`session_shutdown`/`session_start`); don't rely on bus state across that.
+- `pi-tether:` is reserved for PiTether — never squat on other extensions'
+  namespaces; the bridge reaches theirs only from `bridge/src/thirdparty/`.
+- The bridge exposes no `pi-tether:*` channels yet; integration points will
+  be added additively (MINOR per semver).
+
 ## Honest limits
 
 - **Web token lives in `localStorage`**, bound to a generated device id UUID.

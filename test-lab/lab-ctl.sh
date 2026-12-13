@@ -149,6 +149,10 @@ EOF
   rm -rf "$ART/pi/extensions/pitether"
   ln -s "$LAB_DIR/bridge" "$ART/pi/extensions/pitether"
 
+  echo "[setup] linking lab-modal trigger extension into agent dir"
+  rm -rf "$ART/pi/extensions/lab-modal"
+  ln -s "$LAB_DIR/test-lab/lab-modal" "$ART/pi/extensions/lab-modal"
+
   echo "[setup] pir setup (user=$LAB_USER)"
   "$LAB_DIR/target/debug/pir" setup \
     --data-dir "$ART/data" \
