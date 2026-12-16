@@ -6,7 +6,7 @@
 use pitether_protocol::frames::{Body, Control, RoomInfo, To};
 use pitether_protocol::messages::{
     AgentMsg, ClientMsg, HistoryEvent, WireCommand, WireConfirmAction, WireImage, WireModel,
-    WireSubagent, WireSubagentEntry,
+    WireSubagent, WireSubagentEntry, WireTask,
 };
 use pitether_protocol::sealed::{EphemeralKeyPair, SharedKey, seal};
 use pitether_protocol::{Frame, Result as ProtoResult};
@@ -139,6 +139,13 @@ pub struct Session {
     /// Whether `subagent_selected` is still running (drives the ~2s
     /// live-refresh re-request); set from each `subagent_transcript` frame.
     pub subagent_running: bool,
+    /// True once the bridge reports a file-backed pi-tasks store in the
+    /// session — the tasks panel renders only then (graceful degradation
+    /// when pi-tasks is memory-only or absent).
+    pub tasks_supported: bool,
+    /// The session's task list (full substitution per frame: pushed on
+    /// connect and on every store change; refreshed on panel open).
+    pub tasks: Vec<WireTask>,
     pub thinking_level: Option<String>,
     /// Default expansion state for thinking blocks (`!hideThinkingBlock`
     /// from the bridge's `thinking_config`). Only the INITIAL state: every
@@ -492,11 +499,26 @@ impl Driver {
         Ok(Some(self.send_to_bridge(&ct, None)?))
     }
 
+    /// Ask for the task list snapshot (panel open; the bridge also pushes
+    /// one on connect and on every store change).
+    pub fn send_list_tasks(&mut self) -> ProtoResult<Option<String>> {
+        let ct = serde_json::to_value(ClientMsg::Action(
+            pitether_protocol::messages::Action::ListTasks,
+        ))?;
+        Ok(Some(self.send_to_bridge(&ct, None)?))
+    }
+
     /// Drop all subagents viewer state (room switch).
     fn reset_subagents(&mut self) {
         self.session.subagents_supported = false;
         self.session.subagents.clear();
         self.clear_subagent_selection();
+    }
+
+    /// Drop all tasks mirror state (room switch).
+    fn reset_tasks(&mut self) {
+        self.session.tasks_supported = false;
+        self.session.tasks.clear();
     }
 
     /// Drop the transcript view (selection change / modal close / swept
@@ -693,6 +715,9 @@ impl Driver {
                     // Subagents are session-scoped too: the fresh bridge
                     // pushes its own roster on connect.
                     self.reset_subagents();
+                    // Same for the tasks mirror (its store file is
+                    // session-scoped).
+                    self.reset_tasks();
                 }
                 self.session.busy = false;
                 self.session.queued = 0;
@@ -977,6 +1002,13 @@ impl Driver {
                     self.session.subagent_transcript_truncated = truncated;
                     self.session.subagent_running = running;
                 }
+                Vec::new()
+            }
+            AgentMsg::TasksList { supported, tasks } => {
+                // Full substitution: the bridge mirrors the pi-tasks file
+                // store and pushes every change (coalesced).
+                self.session.tasks_supported = supported;
+                self.session.tasks = tasks;
                 Vec::new()
             }
             AgentMsg::UiNotice { message, level } => {
@@ -1409,6 +1441,32 @@ pub fn group_subagent_entries(entries: &[WireSubagentEntry]) -> Vec<SubagentBloc
         }
     }
     blocks
+}
+
+/// Count of tasks the composer badge shows: everything not completed
+/// (pending + in_progress; unknown statuses count too, mirroring the
+/// bridge's lenient normalization).
+pub fn open_task_count(tasks: &[WireTask]) -> usize {
+    tasks.iter().filter(|t| t.status != "completed").count()
+}
+
+/// Ids of the tasks blocking `task` that are still open — mirrors the
+/// pi-tasks TUI hint, which shows "blocked by" only for pending tasks and
+/// only counts blockers that exist and are not completed. Unknown ids
+/// (absent from the snapshot) never count.
+pub fn open_blockers(task: &WireTask, tasks: &[WireTask]) -> Vec<String> {
+    if task.status != "pending" {
+        return Vec::new();
+    }
+    task.blocked_by
+        .iter()
+        .filter(|bid| {
+            tasks
+                .iter()
+                .any(|t| &t.id == *bid && t.status != "completed")
+        })
+        .cloned()
+        .collect()
 }
 
 /// Render assistant markdown to sanitized HTML.
@@ -2715,6 +2773,118 @@ mod tests {
             .as_msg()
             .unwrap();
         assert_eq!(body.ct["action"], "list_subagents");
+        // list_tasks rides the same envelope shape.
+        let frame = d.send_list_tasks().unwrap().unwrap();
+        let body = pitether_protocol::decode_frame(&frame)
+            .unwrap()
+            .as_msg()
+            .unwrap();
+        assert_eq!(body.ct["action"], "list_tasks");
+    }
+
+    #[test]
+    fn tasks_list_populates_state_and_room_switch_clears() {
+        let mut d = Driver::new();
+        // Nothing yet: the panel stays hidden.
+        assert!(!d.session.tasks_supported);
+        assert!(d.session.tasks.is_empty());
+
+        d.handle_text(&bridge_frame(
+            "tk1",
+            None,
+            &json!({"type":"tasks_list","supported":true,"tasks":[
+                {"id":"1","subject":"Do the thing","status":"in_progress","active_form":"Doing the thing","blocked_by":["2"]},
+                {"id":"2","subject":"Blocked one","status":"pending","blocked_by":[]}
+            ]}),
+            None,
+        ));
+        assert!(d.session.tasks_supported);
+        assert_eq!(d.session.tasks.len(), 2);
+        assert_eq!(
+            d.session.tasks[0].active_form.as_deref(),
+            Some("Doing the thing")
+        );
+        assert_eq!(d.session.tasks[0].blocked_by, vec!["2".to_string()]);
+        assert_eq!(open_task_count(&d.session.tasks), 2);
+
+        // Full substitution on every change frame.
+        d.handle_text(&bridge_frame(
+            "tk2",
+            None,
+            &json!({"type":"tasks_list","supported":true,"tasks":[
+                {"id":"1","subject":"Do the thing","status":"completed","blocked_by":[]}
+            ]}),
+            None,
+        ));
+        assert_eq!(d.session.tasks.len(), 1);
+        assert_eq!(open_task_count(&d.session.tasks), 0);
+
+        // An unsupported store hides the panel again.
+        d.handle_text(&bridge_frame(
+            "tk3",
+            None,
+            &json!({"type":"tasks_list","supported":false,"tasks":[]}),
+            None,
+        ));
+        assert!(!d.session.tasks_supported);
+
+        // A genuine room switch drops the mirror (the fresh bridge pushes
+        // its own snapshot on connect); a same-room rejoin keeps it.
+        d.session.auth = Some(AuthInfo {
+            token: "tok".into(),
+            user: "kev".into(),
+            device_id: "dev".into(),
+            room: "default".into(),
+        });
+        d.handle_text(&bridge_frame(
+            "tk4",
+            None,
+            &json!({"type":"tasks_list","supported":true,"tasks":[
+                {"id":"9","subject":"keep me","status":"pending","blocked_by":[]}
+            ]}),
+            None,
+        ));
+        let same = Frame::control(&Control::RoomJoined {
+            room: "default".into(),
+            bridge_x25519: None,
+            version: 1,
+        })
+        .unwrap();
+        d.handle_text(&pitether_protocol::encode_frame(&same).unwrap());
+        assert_eq!(d.session.tasks.len(), 1, "same-room rejoin keeps the list");
+        let moved = Frame::control(&Control::RoomJoined {
+            room: "other".into(),
+            bridge_x25519: None,
+            version: 1,
+        })
+        .unwrap();
+        d.handle_text(&pitether_protocol::encode_frame(&moved).unwrap());
+        assert!(d.session.tasks.is_empty(), "room change clears the list");
+        assert!(!d.session.tasks_supported);
+    }
+
+    #[test]
+    fn open_task_count_and_blockers_mirror_the_tui() {
+        let task = |id: &str, status: &str, blocked_by: Vec<&str>| WireTask {
+            id: id.into(),
+            subject: format!("task {id}"),
+            status: status.into(),
+            description: None,
+            active_form: None,
+            blocked_by: blocked_by.into_iter().map(String::from).collect(),
+        };
+        let tasks = vec![
+            task("1", "pending", vec!["2", "3", "9"]),
+            task("2", "in_progress", vec![]),
+            task("3", "completed", vec![]),
+        ];
+        // Badge counts everything not completed.
+        assert_eq!(open_task_count(&tasks), 2);
+        // "blocked by" only for pending tasks, only open blockers, and
+        // unknown ids ("9") never count.
+        assert_eq!(open_blockers(&tasks[0], &tasks), vec!["2".to_string()]);
+        assert!(open_blockers(&tasks[1], &tasks).is_empty());
+        assert!(open_blockers(&tasks[2], &tasks).is_empty());
     }
 
     #[test]

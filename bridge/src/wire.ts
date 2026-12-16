@@ -63,7 +63,8 @@ export type Action =
   | { action: "run_command"; text: string }
   | { action: "list_commands" }
   | { action: "list_subagents" }
-  | { action: "get_subagent"; id: string };
+  | { action: "get_subagent"; id: string }
+  | { action: "list_tasks" };
 
 export type ClientMsg =
   | { type: "user_message"; text: string; images?: WireImage[] }
@@ -130,6 +131,24 @@ export interface WireSubagent {
   has_session_file: boolean;
 }
 
+/**
+ * One task in the session's list (mapped from @tintinweb/pi-tasks' file
+ * store — read-only mirror; see `thirdparty/tasks.ts`). `status` is
+ * pi-tasks' vocabulary: pending | in_progress | completed.
+ */
+export interface WireTask {
+  id: string;
+  subject: string;
+  status: string;
+  /** Task description (already truncated by the bridge). */
+  description?: string;
+  /** Presentational form while the task is in progress (pi-tasks TUI). */
+  active_form?: string;
+  /** Ids of tasks blocking this one (forward links travel on the wire;
+   *  the client renders "blocked by" hints from them). */
+  blocked_by: string[];
+}
+
 /** One entry of a subagent transcript (parsed from the agent session JSONL). */
 export interface WireSubagentEntry {
   /** "user_text" | "agent_text" | "thinking" | "tool_call" | "tool_result" | "compaction". */
@@ -163,6 +182,7 @@ export type AgentMsg =
   | { type: "commands_list"; commands: WireCommand[] }
   | { type: "subagents_list"; supported: boolean; agents: WireSubagent[] }
   | { type: "subagent_transcript"; id: string; running: boolean; truncated: boolean; entries: WireSubagentEntry[] }
+  | { type: "tasks_list"; supported: boolean; tasks: WireTask[] }
   | { type: "ui_notice"; message: string; level?: string }
   | { type: "ui_confirm"; request_id: string; title?: string; caption: string; actions: WireConfirmAction[]; timeout_ms?: number }
   | { type: "ui_confirm_gone"; request_id: string }

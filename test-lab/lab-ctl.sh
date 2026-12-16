@@ -37,9 +37,18 @@ PI_BIN="${PI_BIN:-$(command -v pi || echo "$HOME/.pi/agent/bin/pi")}"
 mkdir -p "$RUN" "$LOGS"
 export MOCK_PORT RELAY_PORT WEB_PORT LAB_USER LAB_PASS LAB_ROOM
 
+# Absolute path the lab's pi-tasks store (and the bridge's tasks adapter)
+# watch. The lab Pi runs --no-session, so pi-tasks' default session scope
+# would resolve to a memory store; an absolute PI_TASKS override forces a
+# file store for BOTH pi-tasks and the bridge adapter (they read the same
+# env var), which is what the tasks E2E needs. Deleted on every `start pi`
+# so each lab boot begins with an empty task list.
+PI_TASKS_FILE="$ART/e2e-tasks.json"
+
 lab_export_env() {
   export PI_CODING_AGENT_DIR="$ART/pi"
   export PITETHER_BRIDGE_CONFIG="$ART/bridge.json"
+  export PI_TASKS="$PI_TASKS_FILE"
 }
 lab_export_env
 
@@ -153,6 +162,20 @@ EOF
   rm -rf "$ART/pi/extensions/lab-modal"
   ln -s "$LAB_DIR/test-lab/lab-modal" "$ART/pi/extensions/lab-modal"
 
+  # pi-tasks (the tasks panel's data source) — symlink the installed package
+  # into the lab agent dir, exactly like the bridge. Its peer imports
+  # (@earendil-works/*, typebox) are resolved by Pi's jiti aliases, so no
+  # node_modules is needed. Skipped gracefully when the package isn't
+  # installed (the tasks E2E then skips too).
+  local PI_TASKS_PKG="$HOME/.pi/agent/npm/node_modules/@tintinweb/pi-tasks"
+  if [[ -d "$PI_TASKS_PKG" ]]; then
+    echo "[setup] linking pi-tasks extension into agent dir"
+    rm -rf "$ART/pi/extensions/pi-tasks"
+    ln -s "$PI_TASKS_PKG" "$ART/pi/extensions/pi-tasks"
+  else
+    echo "[setup] WARNING: pi-tasks not found at $PI_TASKS_PKG; tasks E2E will skip" >&2
+  fi
+
   echo "[setup] pir setup (user=$LAB_USER)"
   "$LAB_DIR/target/debug/pir" setup \
     --data-dir "$ART/data" \
@@ -193,6 +216,8 @@ cmd_start() {
     relay) start_bg relay "$LAB_DIR/target/debug/pir" relay run \
       --data-dir "$ART/data" --bind "127.0.0.1:${RELAY_PORT}" ;;
     pi)
+      # Fresh task store per boot (see PI_TASKS_FILE above).
+      rm -f "$PI_TASKS_FILE"
       start_pi_fifo
       start_bg pi "${PI_CMD[@]}"
       ;;

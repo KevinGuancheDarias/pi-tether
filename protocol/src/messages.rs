@@ -50,6 +50,9 @@ pub enum Action {
     ListSubagents,
     /// Ask for one subagent's full transcript (by agent id).
     GetSubagent { id: String },
+    /// Ask for the session's task list (pi-tasks integration; empty +
+    /// `supported: false` when the store is memory-only).
+    ListTasks,
 }
 
 /// Client → bridge payloads.
@@ -186,6 +189,14 @@ pub enum AgentMsg {
         running: bool,
         truncated: bool,
         entries: Vec<WireSubagentEntry>,
+    },
+    /// Task list mirror (response to `Action::ListTasks`, also pushed on
+    /// store changes and to each client on connect). `supported` is the
+    /// capability signal: false when the pi-tasks store is memory-only
+    /// (no file to mirror).
+    TasksList {
+        supported: bool,
+        tasks: Vec<WireTask>,
     },
     /// Ephemeral UI notice (bridge → client): an extension's status message
     /// (e.g. `/planloop off` → "Plan-loop mode OFF.") mirrored out of the
@@ -336,6 +347,29 @@ pub struct WireSubagentEntry {
     /// Tool failure message (`tool_result` entries only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// One task in the session's list (the subset of pi-tasks' `Task` the
+/// read-only mirror needs — the bridge maps it from the file store, the
+/// client never sees the raw record).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WireTask {
+    pub id: String,
+    pub subject: String,
+    /// pi-tasks status, passed through as-is:
+    /// `pending` | `in_progress` | `completed`.
+    pub status: String,
+    /// Task description; absent when the record carries none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Presentational form while the task is in progress (pi-tasks TUI).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_form: Option<String>,
+    /// Ids of tasks blocking this one. The client renders "blocked by"
+    /// hints from them (forward links only; no reverse `blocks` on the
+    /// wire in v1).
+    #[serde(default)]
+    pub blocked_by: Vec<String>,
 }
 
 /// A model entry for the picker.
@@ -631,6 +665,77 @@ mod tests {
                     result: None,
                     error: None,
                     has_session_file: false,
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn list_tasks_action_roundtrip() {
+        let a = Action::ListTasks;
+        let json = serde_json::to_string(&a).unwrap();
+        assert_eq!(json, r#"{"action":"list_tasks"}"#);
+        assert_eq!(serde_json::from_str::<Action>(&json).unwrap(), a);
+    }
+
+    #[test]
+    fn tasks_list_roundtrip() {
+        let m = AgentMsg::TasksList {
+            supported: true,
+            tasks: vec![
+                WireTask {
+                    id: "1".into(),
+                    subject: "Do the thing".into(),
+                    status: "in_progress".into(),
+                    description: Some("with care".into()),
+                    active_form: Some("Doing the thing".into()),
+                    blocked_by: vec!["2".into()],
+                },
+                WireTask {
+                    id: "2".into(),
+                    subject: "Bare task".into(),
+                    status: "pending".into(),
+                    description: None,
+                    active_form: None,
+                    blocked_by: vec![],
+                },
+            ],
+        };
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(json.starts_with(r#"{"type":"tasks_list","supported":true"#));
+        // Optional fields omitted when None; snake_case on the wire.
+        assert!(json.contains(r#""active_form":"Doing the thing""#));
+        assert!(json.contains(r#""blocked_by":["2"]"#));
+        assert_eq!(serde_json::from_str::<AgentMsg>(&json).unwrap(), m);
+        // A record without description/activeForm omits both keys.
+        let bare_task = WireTask {
+            id: "2".into(),
+            subject: "Bare task".into(),
+            status: "pending".into(),
+            description: None,
+            active_form: None,
+            blocked_by: vec![],
+        };
+        assert_eq!(
+            serde_json::to_string(&bare_task).unwrap(),
+            r#"{"id":"2","subject":"Bare task","status":"pending","blocked_by":[]}"#
+        );
+        // Missing optionals default on the way back in (blocked_by too).
+        let bare: AgentMsg = serde_json::from_str(
+            r#"{"type":"tasks_list","supported":false,"tasks":[{"id":"a","subject":"s","status":"completed"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            bare,
+            AgentMsg::TasksList {
+                supported: false,
+                tasks: vec![WireTask {
+                    id: "a".into(),
+                    subject: "s".into(),
+                    status: "completed".into(),
+                    description: None,
+                    active_form: None,
+                    blocked_by: vec![],
                 }],
             }
         );

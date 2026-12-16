@@ -276,6 +276,45 @@
         color: var(--muted); font-size: 12px; text-align: center; padding: 4px 8px;
         border-top: 1px dashed #30363d; border-bottom: 1px dashed #30363d;
       }
+      /* Tasks panel (read-only pi-tasks mirror) — mirrors the TUI widget. */
+      .composer-row button.tasks-btn { flex: 0 0 48px; position: relative; }
+      .task-badge {
+        position: absolute; top: -6px; right: -4px;
+        background: var(--accent); color: #fff;
+        font-size: 10px; font-weight: 700;
+        border-radius: 8px; padding: 0 4px;
+      }
+      .tasks-modal { max-width: 560px; }
+      .task-list { max-height: 55vh; }
+      .task-header {
+        color: var(--accent); font-size: 12px; font-weight: 600;
+        padding: 2px 8px 6px;
+      }
+      .task-row {
+        display: flex; gap: 8px; align-items: baseline;
+        padding: 6px 8px; border-radius: 8px;
+      }
+      .task-glyph { font-size: 13px; color: var(--muted); flex: 0 0 auto; }
+      .task-glyph.done { color: var(--ok); }
+      .task-glyph.active { color: var(--warn); }
+      .task-glyph.pending { color: var(--muted); }
+      .task-id {
+        font-family: ui-monospace, monospace; font-size: 12px;
+        color: var(--muted); flex: 0 0 auto;
+      }
+      .task-subject {
+        flex: 1; font-size: 13px; color: var(--text);
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .task-subject.done { text-decoration: line-through; color: var(--muted); }
+      .task-subject.active { color: var(--accent); }
+      .task-blocked {
+        font-size: 11px; color: var(--muted); white-space: nowrap; flex: 0 0 auto;
+      }
+      .task-hint {
+        color: var(--muted); font-size: 11px; font-style: italic;
+        padding: 6px 8px 2px;
+      }
       .modal-title { color: var(--muted); font-size: 12px; padding: 2px 8px; }
       button.room-row {
         width: 100%; text-align: left; background: none;

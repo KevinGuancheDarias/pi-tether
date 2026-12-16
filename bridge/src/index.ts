@@ -7,11 +7,12 @@
  *
  * Inbound:  user_message (steer when busy, queue-drained at agent_settled),
  *           cancel, actions (compact/new/model_set/thinking_set/list_models/
- *           list_commands/run_command/list_subagents/get_subagent).
+ *           list_commands/run_command/list_subagents/get_subagent/list_tasks).
  * Outbound: message_update → agent_chunk, message_end → history buffer,
  *           tool_execution_start/end → tool_request/tool_result,
  *           agent_settled → agent_done + idle state,
- *           pi-subagents lifecycle → subagents_list/subagent_transcript.
+ *           pi-subagents lifecycle → subagents_list/subagent_transcript,
+ *           pi-tasks file store → tasks_list (read-only mirror).
  * E2EE:     per-client X25519 sealed boxes (v2) once key exchange completes.
  *
  * NOTE: all connection/session state lives at MODULE scope, not inside the
@@ -46,6 +47,7 @@ import {
 } from "./history.ts";
 import { validateImage, validateImages, IMAGE_MIME_BY_EXT, extractToolResultImages } from "./images.ts";
 import { SubagentViewer } from "./thirdparty/subagents.ts";
+import { TasksWatcher } from "./thirdparty/tasks.ts";
 import { UiRelay } from "./firstparty/ui.ts";
 import { openJson, sealJson, sharedSecret } from "./crypto.ts";
 import {
@@ -103,6 +105,13 @@ const history = new HistoryBuffer();
  * session replacement.
  */
 const viewer = new SubagentViewer();
+/**
+ * Tasks mirror (read-only adapter over @tintinweb/pi-tasks' file store —
+ * see thirdparty/tasks.ts). Module-scoped like the rest of the bridge
+ * state; attached ONLY after the ownership claim (child sessions never
+ * attach) and reset on session replacement/shutdown.
+ */
+const tasksWatcher = new TasksWatcher();
 /**
  * Default expansion state for the client's thinking blocks: `!
  * getSettings().hideThinkingBlock`. Read at session_start; the owner
@@ -164,6 +173,20 @@ const scheduleRosterBroadcast = (): void => {
       supported: viewer.isSupported,
       agents: viewer.agents(),
     });
+  }, 250);
+};
+
+/**
+ * Coalesced `tasks_list` broadcast, same shape as the roster one: the
+ * watcher polls every 500ms, but a burst of task mutations (an agent
+ * creating five tasks in a row) should collapse into one push.
+ */
+let tasksTimer: ReturnType<typeof setTimeout> | null = null;
+const scheduleTasksBroadcast = (): void => {
+  if (tasksTimer) return;
+  tasksTimer = setTimeout(() => {
+    tasksTimer = null;
+    broadcast({ type: "tasks_list", ...tasksWatcher.snapshot() });
   }, 250);
 };
 
@@ -457,6 +480,11 @@ const handleAction = async (
         }
         return reply({ type: "subagent_transcript", ...transcript });
       }
+      case "list_tasks": {
+        // Snapshot of the pi-tasks file store (supported:false when the
+        // store is memory-only — the client then hides the panel).
+        return reply({ type: "tasks_list", ...tasksWatcher.snapshot() });
+      }
       case "run_command": {
         if (!piRef) return reply({ type: "action_error", action: "run_command", message: "extension not attached" });
         // Strict validation: the first token must name a known command.
@@ -641,6 +669,17 @@ export default function (pi: ExtensionAPI) {
     // First-party protocol (pi-tether:request/response/cancel): a fresh pi
     // instance brings a fresh bus, so re-attach on every (re)start.
     uiRelay.attach(pi.events);
+    // Tasks mirror (pi-tasks file store): re-attach on every (re)start —
+    // the store path is session-scoped (tasks-<sessionId>.json), so a
+    // session replacement watches a different file. Same ownership guard
+    // as the subagents viewer: child sessions never attach.
+    tasksWatcher.start({
+      cwd: ctx.cwd,
+      sessionId: ctx.sessionManager?.getSessionId?.(),
+      sessionPersisted: Boolean(ctx.sessionManager?.getSessionFile?.()),
+      onChange: scheduleTasksBroadcast,
+      log,
+    });
     // Refresh the thinking-display default on every (re)start: the owner
     // may have toggled hideThinkingBlock in Pi's settings since.
     thinkingDefaultExpanded = pi.getSettings().hideThinkingBlock !== true;
@@ -705,6 +744,9 @@ export default function (pi: ExtensionAPI) {
             supported: viewer.isSupported,
             agents: viewer.agents(),
           });
+          // Tasks snapshot (pi-tasks file store; empty + supported:false
+          // when the store is memory-only).
+          sendToClient(control.client, { type: "tasks_list", ...tasksWatcher.snapshot() });
           // Mirror the session's active thinking level so the client's
           // picker shows reality instead of defaulting to "off".
           const level = piRef?.getThinkingLevel();
@@ -794,6 +836,9 @@ export default function (pi: ExtensionAPI) {
       // The subagents roster belongs to the outgoing session: the fresh
       // pi instance re-attaches (and re-discovers) from scratch.
       viewer.reset();
+      // The tasks mirror belongs to the outgoing session too (session-
+      // scoped store file); the fresh instance re-attaches in session_start.
+      tasksWatcher.reset();
       // Pending ui.confirm modals belong to the outgoing session too.
       uiRelay.reset();
       ctxRef = null;
@@ -805,6 +850,7 @@ export default function (pi: ExtensionAPI) {
     started = false;
     ctxRef = null;
     viewer.reset();
+    tasksWatcher.reset();
     uiRelay.dispose();
     ownership.release();
   });

@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Read-only tasks panel mirroring `@tintinweb/pi-tasks`.** When the
+  session's pi-tasks extension persists tasks to a file, the bridge now
+  mirrors that list to the PWA. A new `📋` composer button (badge = open +
+  in-progress count) opens a read-only panel drawn like pi-tasks' own TUI
+  widget: status glyphs (`✔`/`◼`/`◻`), `#id subject`, strikethrough + dim for
+  completed tasks, `› blocked by #a, #b` hints, and the `activeForm` while a
+  task is in progress. The bridge is a **third-party adapter**
+  (`bridge/src/thirdparty/tasks.ts`): pi-tasks emits no bus events and has no
+  read API, so the adapter resolves pi-tasks' backing JSON file exactly the
+  way pi-tasks does (`PI_TASKS` env override, else the merged
+  `tasks-config.json` `taskScope` — `memory`/`session`/`session-global`/
+  `project`) and polls it (500 ms stat check), parsing leniently and applying
+  caps. It degrades gracefully: a memory-only store (or `--no-session`, or
+  pi-tasks absent) reports `supported: false` and the panel stays hidden.
+  Toggling tasks from the phone is **out of scope** (pi-tasks has no public
+  write API; per the adapter policy that would be first-party work). Wire
+  protocol is additive (MINOR): a new `tasks_list` frame and a `list_tasks`
+  action, mirroring the `subagents_list`/`list_subagents` pattern (snapshot on
+  connect, coalesced push on change).
+
 - **Documented the inter-extension namespace: `pi-tether`.** README and
   AGENTS.md now define how other Pi extensions interact with the bridge over
   Pi's shared `pi.events` bus: every channel must be prefixed `pi-tether:`,

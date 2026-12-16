@@ -15,7 +15,7 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{HtmlInputElement, Notification, NotificationOptions, WebSocket};
 
-use pitether_protocol::messages::{Action, WireImage};
+use pitether_protocol::messages::{Action, WireImage, WireTask};
 
 use crate::state::{
     AuthInfo, ConnStatus, DiffKind, Driver, Effect, SubagentBlock, backoff_delay,
@@ -928,6 +928,7 @@ fn ChatView() -> impl IntoView {
                         "/"
                     </button>
                     <SubagentsButton />
+                    <TasksButton />
                     <button
                         type="button"
                         class="slash"
@@ -1308,6 +1309,195 @@ fn subagent_block_view(block: SubagentBlock) -> impl IntoView {
             </div>
         }
         .into_any(),
+    }
+}
+
+// ---- tasks panel (read-only pi-tasks mirror) ----
+
+/// Composer button for the tasks panel: `📋` with a badge count of open
+/// (pending + in-progress) tasks. Rendered only when the bridge reports a
+/// file-backed pi-tasks store — otherwise invisible (the graceful-
+/// degradation path, same as the subagents button).
+#[component]
+fn TasksButton() -> impl IntoView {
+    let open = RwSignal::new(false);
+    view! {
+        {move || {
+            let (supported, tasks) = driver().with(|d| {
+                (d.session.tasks_supported, d.session.tasks.clone())
+            });
+            if !supported {
+                return ().into_any();
+            }
+            let open_count = crate::state::open_task_count(&tasks);
+            view! {
+                <button
+                    type="button"
+                    class="slash tasks-btn"
+                    title="Tasks in this session (read-only mirror of pi-tasks)"
+                    on:click=move |_| open.set(true)
+                >
+                    "📋"
+                    {if open_count > 0 {
+                        Some(view! { <span class="task-badge">{format!(" {open_count}")}</span> })
+                    } else {
+                        None
+                    }}
+                </button>
+            }
+            .into_any()
+        }}
+        // Mounted ONCE, outside the reactive closure above (same reasoning
+        // as SubagentsButton): the modal hides itself while `open` is
+        // false, so mounting it unconditionally is safe.
+        <TasksModal open=open />
+    }
+}
+
+/// Tasks panel: a read-only mirror of the session's pi-tasks list, drawn
+/// like the TUI widget — status glyphs, `#id subject`, "blocked by"
+/// hints, activeForm while a task is in progress. Refreshes on open; the
+/// bridge pushes every store change meanwhile (coalesced), so the panel
+/// stays live without polling of its own. Toggling tasks from the phone is
+/// out of scope: pi-tasks has no public write API, and per the adapter
+/// policy that would be first-party work, not adapter deepening.
+#[component]
+fn TasksModal(open: RwSignal<bool>) -> impl IntoView {
+    // Esc closes (same pattern as the subagents modal).
+    let _esc = leptos::leptos_dom::helpers::window_event_listener(
+        leptos::ev::keydown,
+        move |ev: web_sys::KeyboardEvent| {
+            if open.get_untracked() && ev.key() == "Escape" {
+                open.set(false);
+            }
+        },
+    );
+
+    // On open: fresh snapshot (the bridge also pushes on every change).
+    leptos::prelude::Effect::new(move |prev: Option<bool>| {
+        let now = open.get();
+        if now
+            && prev != Some(true)
+            && let Some(frame) = driver_mut(|d| d.send_list_tasks().ok().flatten())
+        {
+            send_on_socket(frame);
+        }
+        now
+    });
+
+    view! {
+        {move || {
+            if !open.get() {
+                return ().into_any();
+            }
+            let (supported, tasks) = driver().with(|d| {
+                (d.session.tasks_supported, d.session.tasks.clone())
+            });
+            if !supported {
+                // Store went memory-only (or the session changed) while the
+                // panel was open: nothing to mirror.
+                return ().into_any();
+            }
+            // Header counts, TUI-style: "N tasks (X done, Y in progress, Z open)".
+            let done = tasks.iter().filter(|t| t.status == "completed").count();
+            let in_progress = tasks.iter().filter(|t| t.status == "in_progress").count();
+            let pending = tasks.iter().filter(|t| t.status == "pending").count();
+            let mut parts: Vec<String> = Vec::new();
+            if done > 0 {
+                parts.push(format!("{done} done"));
+            }
+            if in_progress > 0 {
+                parts.push(format!("{in_progress} in progress"));
+            }
+            if pending > 0 {
+                parts.push(format!("{pending} open"));
+            }
+            let header = if parts.is_empty() {
+                format!("{} tasks", tasks.len())
+            } else {
+                format!("{} tasks ({})", tasks.len(), parts.join(", "))
+            };
+            // "blocked by" hints (TUI rule: pending tasks, open blockers only).
+            let row_view = |t: &WireTask| {
+                    let (glyph, glyph_class) = match t.status.as_str() {
+                        "completed" => ("✔", "task-glyph done"),
+                        "in_progress" => ("◼", "task-glyph active"),
+                        _ => ("◻", "task-glyph pending"),
+                    };
+                    let subject_class = match t.status.as_str() {
+                        "completed" => "task-subject done",
+                        "in_progress" => "task-subject active",
+                        _ => "task-subject",
+                    };
+                    // In progress: the presentational activeForm stands in
+                    // for the subject (exactly what the TUI widget shows).
+                    let text = if t.status == "in_progress" {
+                        t.active_form.clone().unwrap_or_else(|| t.subject.clone())
+                    } else {
+                        t.subject.clone()
+                    };
+                    let blockers = crate::state::open_blockers(t, &tasks);
+                    let hint = if blockers.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            " › blocked by {}",
+                            blockers
+                                .iter()
+                                .map(|b| format!("#{b}"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    let title = t.description.clone().unwrap_or_default();
+                    view! {
+                        <div class="task-row" title=title>
+                            <span class=glyph_class>{glyph}</span>
+                            <span class="task-id">{format!("#{}", t.id)}</span>
+                            <span class=subject_class>{text}</span>
+                            {if hint.is_empty() {
+                                None
+                            } else {
+                                Some(view! { <span class="task-blocked">{hint}</span> })
+                            }}
+                        </div>
+                    }
+            };
+            view! {
+                <div class="modal-overlay" on:click=move |ev| {
+                    // Click on the backdrop (not the modal) closes.
+                    if ev.target() == ev.current_target() {
+                        open.set(false);
+                    }
+                }>
+                    <div class="modal tasks-modal" role="dialog" aria-label="Tasks">
+                        <div class="modal-title">{"Tasks — read-only mirror of pi-tasks"}</div>
+                        <div class="task-header">{header}</div>
+                        <div class="cmd-list task-list">
+                            {if tasks.is_empty() {
+                                Some(view! {
+                                    <div class="cmd-empty">
+                                        "no tasks yet — the agent's TaskCreate calls will show up here"
+                                    </div>
+                                })
+                            } else {
+                                None
+                            }}
+                            {tasks.iter().map(row_view).collect_view()}
+                        </div>
+                        <div class="task-hint">
+                            "read-only — manage tasks in Pi (TaskCreate/TaskUpdate or /tasks)"
+                        </div>
+                        <div class="modal-actions">
+                            <button type="button" on:click=move |_| open.set(false)>
+                                "Close"
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            }
+            .into_any()
+        }}
     }
 }
 

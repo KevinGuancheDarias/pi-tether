@@ -6,6 +6,8 @@
 //   [TOOL]   -> first pass emits a `read` tool call; after the tool result
 //               arrives, streams a canned completion
 //   [SLOW]   -> streams 40 numbered chunks 150ms apart (cancel testing)
+//   [TASKS]  -> emits a pi-tasks `TaskCreate` tool call (then a completion)
+//   [TASKSDONE] -> emits a pi-tasks `TaskUpdate` completing task #1
 //
 // Env: MOCK_PORT (default 8099), MOCK_DELAY_MS (word delay, default 20).
 
@@ -103,6 +105,41 @@ function planFor(messages) {
           tool: TOOL_NAME,
           args: { path: E2E_IMAGE_PATH },
           lead: "Reading the image now. ",
+        };
+  }
+  if (text.includes("[TASKS]")) {
+    // pi-tasks integration: first pass emits a TaskCreate tool call (the
+    // extension writes its file store), then a short completion once the
+    // tool result arrives. "Since the last user message" so repeated
+    // [TASKS] turns in one session each fire a fresh call.
+    return sawToolResultSinceLastUser(messages)
+      ? { kind: "text", text: "Task created. All done.", delay: WORD_DELAY_MS }
+      : {
+          kind: "tool",
+          tool: "TaskCreate",
+          args: {
+            subject: "E2E: verify the tasks mirror",
+            description: "Created by the mock LLM for the PiTether tasks E2E.",
+            activeForm: "Verifying the tasks mirror",
+          },
+          lead: "Creating a task now. ",
+        };
+  }
+  const tasksDone = text.match(/\[TASKSDONE(?::(\d+))?\]/);
+  if (tasksDone) {
+    // Completes a task so the PWA panel can show a completed (struck-
+    // through) row. `[TASKSDONE:<id>]` targets a specific task (the E2E
+    // uses this to complete the one IT created, robust to leftover tasks);
+    // bare `[TASKSDONE]` falls back to task #1. pi-tasks' TaskUpdate
+    // parameter is `taskId` (not `id`). Not a substring of [TASKS].
+    const taskId = tasksDone[1] ?? "1";
+    return sawToolResultSinceLastUser(messages)
+      ? { kind: "text", text: "Task completed. All done.", delay: WORD_DELAY_MS }
+      : {
+          kind: "tool",
+          tool: "TaskUpdate",
+          args: { taskId, status: "completed" },
+          lead: "Completing the task now. ",
         };
   }
   if (text.includes("[SLOW]")) {
