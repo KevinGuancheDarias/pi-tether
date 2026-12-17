@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased] — 1.4.0 (development)
 
+### Added
+
+- **`docs/thirdparty-extensions.md` — tracked target versions for the
+  third-party extensions the adapters integrate with**: pi-subagents **0.26.3**
+  (npm already has 0.27.0, untested) and pi-tasks **0.9.1** (current). Records
+  the exact public surface each adapter consumes (bus channels + `SubagentInfo`
+  fields for pi-subagents; store path resolution, atomic-rewrite pattern and
+  JSON shape for pi-tasks), plus an update-tracking checklist. Docs-only; no
+  behavior change.
+
 ## [1.3.0] - 2026-12-17
 
 ### Added

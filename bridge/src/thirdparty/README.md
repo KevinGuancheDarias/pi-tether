@@ -69,3 +69,10 @@ were ever to become **critical** (e.g. toggling a task from the phone), the
 right move per policy is to implement that **first-party in the bridge** —
 not to deepen this coupling. (Toggling from the phone is currently out of
 scope: pi-tasks has no public write API.)
+
+## Target versions
+
+The exact upstream versions these adapters are tested against, the surface
+consumed from each, and the update-tracking checklist live in
+`docs/thirdparty-extensions.md` (repo root) — keep that table current when
+bumping a target.
