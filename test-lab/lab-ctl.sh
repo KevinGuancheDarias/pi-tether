@@ -176,6 +176,20 @@ EOF
     echo "[setup] WARNING: pi-tasks not found at $PI_TASKS_PKG; tasks E2E will skip" >&2
   fi
 
+  # pi-subagents (the subagents viewer's data source) — same treatment:
+  # symlink the installed package into the lab agent dir. The subagents E2E
+  # (e2e/subagents.spec.js) skips gracefully when the package isn't
+  # installed; the spec is the regression gate when bumping the targeted
+  # version (docs/thirdparty-extensions.md).
+  local PI_SUBAGENTS_PKG="$HOME/.pi/agent/npm/node_modules/@tintinweb/pi-subagents"
+  if [[ -d "$PI_SUBAGENTS_PKG" ]]; then
+    echo "[setup] linking pi-subagents extension into agent dir"
+    rm -rf "$ART/pi/extensions/pi-subagents"
+    ln -s "$PI_SUBAGENTS_PKG" "$ART/pi/extensions/pi-subagents"
+  else
+    echo "[setup] WARNING: pi-subagents not found at $PI_SUBAGENTS_PKG; subagents E2E will skip" >&2
+  fi
+
   echo "[setup] pir setup (user=$LAB_USER)"
   "$LAB_DIR/target/debug/pir" setup \
     --data-dir "$ART/data" \

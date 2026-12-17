@@ -666,6 +666,17 @@ export default function (pi: ExtensionAPI) {
     // Re-attach on every (re)start — a session replacement brings a fresh
     // pi instance with its own event bus.
     viewer.attach(pi.events, { onRosterChange: scheduleRosterBroadcast, log });
+    // Active capability probe: `subagents:ready` is emitted from
+    // pi-subagents' OWN session_start and the bus does not queue — when
+    // pi-subagents loaded before the bridge, that emit lands before this
+    // attach and the listener never sees it (extension load order is not
+    // ours to control). A successful rpc:list reply proves liveness either
+    // way; push the roster when it flips so clients reveal the viewer
+    // button. When the probe misses (pi-subagents' handlers not wired yet —
+    // the reverse load order), its ready listener covers it.
+    void viewer.list().then((r) => {
+      if (r.supported) scheduleRosterBroadcast();
+    });
     // First-party protocol (pi-tether:request/response/cancel): a fresh pi
     // instance brings a fresh bus, so re-attach on every (re)start.
     uiRelay.attach(pi.events);

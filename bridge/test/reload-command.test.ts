@@ -51,8 +51,10 @@ function makePi(): FakePi {
     getCommands: () => Object.keys(cmds).map((name) => ({ name, description: "" })),
     // The subagents viewer attaches to the shared event bus at
     // session_start; a no-op emitter keeps the wiring out of the test.
+    // `on` returns the unsubscribe function the real bus contract
+    // promises (the viewer's rpc round-trips call it) — a noop here.
     events: {
-      on: (_event: string, _handler: unknown) => {},
+      on: (_event: string, _handler: unknown) => () => {},
       emit: (_event: string, _payload: unknown) => {},
     },
   };

@@ -16,11 +16,16 @@
  *
  * - Lifecycle events (`subagents:created|started|completed|failed|
  *   compacted|disposed`) each carry the public `SubagentInfo` shape; the
- *   roster is built from them. `subagents:ready` is the capability signal.
+ *   roster is built from them. `subagents:ready` is the capability signal —
+ *   but it is emitted from pi-subagents' OWN `session_start` and the bus
+ *   does not queue, so when pi-subagents loads before the bridge the emit
+ *   lands before this adapter attaches. A successful `rpc:list` reply
+ *   therefore doubles as a liveness probe (see `listInner`).
  * - `subagents:rpc:list` is the authoritative snapshot request (request id
  *   on `subagents:rpc:list`, reply on `subagents:rpc:list:reply:<id>` as
  *   `{ success, data: { agents } }`); it catches clients that connected
- *   mid-session, before any lifecycle event reached us.
+ *   mid-session, before any lifecycle event reached us, and proves liveness
+ *   even when `subagents:ready` was missed.
  * - Transcripts come from each agent's `sessionFile` (a Pi session JSONL,
  *   persisted by pi-subagents' default `rememberAgents: true`), parsed
  *   leniently and size-capped like the HistoryBuffer.
@@ -264,6 +269,14 @@ export class SubagentViewer {
       events.on("subagents:ready", () => {
         // Capability signal: pi-subagents is live in this session.
         this.supported = true;
+        // The capability can flip with no agent ever spawning (a quiet
+        // session): push the roster so clients reveal the viewer button
+        // instead of waiting for the first lifecycle event.
+        try {
+          this.opts.onRosterChange?.(this.agents(), true);
+        } catch (err) {
+          this.opts.log?.("warn", `subagents ready broadcast failed: ${String(err)}`);
+        }
       }),
     );
     for (const channel of lifecycle) {
@@ -355,7 +368,10 @@ export class SubagentViewer {
       const finish = (value: unknown | null): void => {
         if (settled) return;
         settled = true;
-        unsub();
+        // Defensive: a bus whose `on` does not return an unsubscribe would
+        // leak this listener until the bus dies — tolerate it rather than
+        // throwing inside the (possibly post-test) timeout callback.
+        if (typeof unsub === "function") unsub();
         clearTimeout(timer);
         resolve(value);
       };
@@ -376,6 +392,20 @@ export class SubagentViewer {
       this.roster.set(wire.id, wire);
       const sessionFile = str(info.sessionFile);
       if (sessionFile) this.sessionFiles.set(wire.id, sessionFile);
+    }
+    // A successful rpc:list reply is itself a liveness probe: pi-subagents
+    // answered, so it is live in this session — even when the
+    // `subagents:ready` broadcast was missed because pi-subagents loaded
+    // (and emitted it from its session_start) before this adapter attached.
+    // The bus does not queue, and extension load order is not ours to
+    // control (the lab E2E caught exactly this: supported stayed false
+    // forever on a fully-working pi-subagents).
+    if (
+      reply !== null &&
+      typeof reply === "object" &&
+      (reply as { success?: unknown }).success === true
+    ) {
+      this.supported = true;
     }
     return { supported: this.supported, agents: this.agents() };
   }

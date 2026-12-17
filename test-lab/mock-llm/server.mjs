@@ -8,6 +8,8 @@
 //   [SLOW]   -> streams 40 numbered chunks 150ms apart (cancel testing)
 //   [TASKS]  -> emits a pi-tasks `TaskCreate` tool call (then a completion)
 //   [TASKSDONE] -> emits a pi-tasks `TaskUpdate` completing task #1
+//   [AGENT]  -> emits a pi-subagents `Agent` tool call spawning a foreground
+//               general-purpose child (then a completion)
 //
 // Env: MOCK_PORT (default 8099), MOCK_DELAY_MS (word delay, default 20).
 
@@ -126,6 +128,28 @@ function planFor(messages) {
         };
   }
   const tasksDone = text.match(/\[TASKSDONE(?::(\d+))?\]/);
+  if (text.includes("[AGENT]")) {
+    // pi-subagents integration: first pass emits an Agent tool call. The
+    // child runs foreground (run_in_background:false) so the call blocks
+    // until it settles; the child's own turn hits the default plan (no
+    // trigger in its prompt) and completes. Then a short completion once
+    // the tool result arrives. "Since the last user message" so repeated
+    // [AGENT] turns in one session each fire a fresh spawn.
+    return sawToolResultSinceLastUser(messages)
+      ? { kind: "text", text: "Agent finished. All done.", delay: WORD_DELAY_MS }
+      : {
+          kind: "tool",
+          tool: "Agent",
+          args: {
+            prompt:
+              "PiTether E2E smoke agent. Reply with one short sentence and finish immediately.",
+            description: "E2E smoke agent",
+            subagent_type: "general-purpose",
+            run_in_background: false,
+          },
+          lead: "Spawning an agent now. ",
+        };
+  }
   if (tasksDone) {
     // Completes a task so the PWA panel can show a completed (struck-
     // through) row. `[TASKSDONE:<id>]` targets a specific task (the E2E

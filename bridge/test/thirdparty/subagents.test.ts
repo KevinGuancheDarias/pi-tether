@@ -177,18 +177,21 @@ test("attach: ready flips support, lifecycle events build the roster", () => {
 
   bus.emit("subagents:ready", {});
   assert.equal(viewer.isSupported, true);
+  // ready pushes too: the capability can flip in a session where no agent
+  // ever spawns, and clients need the push to reveal the viewer button.
+  assert.equal(changes.length, 1);
 
   bus.emit("subagents:started", info());
   bus.emit("subagents:completed", info({ status: "completed", result: "done", completedAt: 2 }));
-  // started/completed both broadcast; ready/compacted do not.
-  assert.equal(changes.length, 2);
+  // started/completed broadcast; compacted does not.
+  assert.equal(changes.length, 3);
   assert.equal(viewer.agents().length, 1);
   assert.equal(viewer.agents()[0].status, "completed");
   assert.equal(viewer.agents()[0].result, "done");
 
   // disposed broadcasts but keeps the roster.
   bus.emit("subagents:disposed", {});
-  assert.equal(changes.length, 3);
+  assert.equal(changes.length, 4);
   assert.equal(viewer.agents().length, 1);
 
   // detached: listeners gone, roster kept until reset().
@@ -230,6 +233,59 @@ test("list(): merges the rpc:list reply over the event-built roster", async () =
   assert.equal(byId.get("agt_mid")?.has_session_file, true);
   assert.equal(byId.get("agt_evt")?.status, "completed");
   assert.equal(byId.get("agt_evt")?.result, "r");
+});
+
+test("list(): a successful rpc:list reply proves liveness without subagents:ready", async () => {
+  // Regression (lab E2E): pi-subagents emits `subagents:ready` from its
+  // OWN session_start; when it loads BEFORE the bridge, the emit lands
+  // before the adapter attaches and the bus does not queue — a
+  // passive-only capability flag stays false forever on a fully-working
+  // extension. The rpc:list round-trip must flip `supported` on its own.
+  const bus = new FakeBus();
+  const viewer = new SubagentViewer();
+  viewer.attach(bus);
+  assert.equal(viewer.isSupported, false, "no ready event seen yet");
+
+  bus.on("subagents:rpc:list", (data) => {
+    const { requestId } = data as { requestId: string };
+    bus.emit(`subagents:rpc:list:reply:${requestId}`, {
+      success: true,
+      data: { agents: [] },
+    });
+  });
+
+  const { supported, agents } = await viewer.list();
+  assert.equal(supported, true);
+  assert.equal(viewer.isSupported, true);
+  assert.deepEqual(agents, []);
+});
+
+test("list(): an unanswered rpc:list never fabricates capability", async () => {
+  // No handler answers the list request (pi-subagents absent): the probe
+  // times out and `supported` stays false.
+  const bus = new FakeBus();
+  const viewer = new SubagentViewer();
+  viewer.attach(bus);
+
+  const { supported } = await viewer.list();
+  assert.equal(supported, false);
+});
+
+test("subagents:ready pushes the roster even with no agents", () => {
+  // Capability can flip with no agent ever spawning (a quiet session):
+  // the push reveals the viewer button instead of waiting for a lifecycle
+  // event that may never come.
+  const bus = new FakeBus();
+  const viewer = new SubagentViewer();
+  const pushes: Array<{ supported: boolean; count: number }> = [];
+  viewer.attach(bus, {
+    onRosterChange: (agents, supported) => {
+      pushes.push({ supported, count: agents.length });
+    },
+  });
+  bus.emit("subagents:ready", {});
+  assert.deepEqual(pushes, [{ supported: true, count: 0 }]);
+  assert.equal(viewer.isSupported, true);
 });
 
 test("list(): falls back to the event-built roster when no reply comes", async () => {

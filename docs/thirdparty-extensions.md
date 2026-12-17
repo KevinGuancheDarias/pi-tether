@@ -15,14 +15,14 @@ missing or changed.
 
 | Extension                 | Targeted version | npm latest (2026-12-17) | Adapter                          |
 | ------------------------- | ---------------- | ----------------------- | -------------------------------- |
-| `@tintinweb/pi-subagents` | **0.26.3**       | 0.27.0 ⚠️ untested      | `bridge/src/thirdparty/subagents.ts` |
+| `@tintinweb/pi-subagents` | **0.27.0**       | 0.27.0 ✅ tested 2026-12-17 | `bridge/src/thirdparty/subagents.ts` |
 | `@tintinweb/pi-tasks`     | **0.9.1**        | 0.9.1 ✅                | `bridge/src/thirdparty/tasks.ts` |
 
 Environment: Pi release 1.9.1 (the bridge loads as an extension inside it;
 per `AGENTS.md`, track Pi's own extension-API churn separately — that is the
 known rot vector, not these adapters).
 
-## `@tintinweb/pi-subagents` — 0.26.3
+## `@tintinweb/pi-subagents` — 0.27.0
 
 Subagent roster + transcripts viewer (`list_subagents` / `get_subagent`
 actions, `subagents_list` / `subagent_transcript` frames).
@@ -39,13 +39,23 @@ extension's own `docs/rpc.md`):
 - `subagents:ready` — capability signal (absent extension → `supported: false`).
 - `subagents:rpc:list` → `subagents:rpc:list:reply:<id>` — authoritative
   snapshot for clients that connected mid-session (1s timeout, then fallback).
+  Since the 2026-12-17 load-order fix it also doubles as the **active
+  liveness probe**: a successful reply flips `supported` when the
+  `subagents:ready` emit was missed (the bus does not queue, and extension
+  load order decides who emits first).
 - Transcripts: read directly from each agent's `sessionFile` (a Pi session
   JSONL, persisted by pi-subagents' default `rememberAgents: true`), parsed
   leniently and size-capped.
 
-**Update note:** npm already has **0.27.0**; we have not tested against it.
-Before bumping the target: diff its `docs/rpc.md` + changelog for channel or
-`SubagentInfo` changes, then re-run the lab E2E (`test-lab/`).
+**Update note:** 0.27.0 became the target on 2026-12-17 after a full lab
+E2E pass — `test-lab/e2e/subagents.spec.js` is the regression gate for
+version bumps (the lab links pi-subagents into its agent dir and the mock
+LLM has an `[AGENT]` trigger that spawns a real foreground child). The
+upgrade surfaced one bridge-side bug (a load-order race on the capability
+signal; fixed same day — see CHANGELOG under 1.4.0). The nested
+subagent-session layout of 0.27.0 is covered by the spec's transcript
+assertion: the adapter reads the reported `sessionFile` path and never
+computes one.
 
 ## `@tintinweb/pi-tasks` — 0.9.1
 

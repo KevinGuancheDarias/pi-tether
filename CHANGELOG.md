@@ -11,12 +11,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **`docs/thirdparty-extensions.md` — tracked target versions for the
-  third-party extensions the adapters integrate with**: pi-subagents **0.26.3**
-  (npm already has 0.27.0, untested) and pi-tasks **0.9.1** (current). Records
-  the exact public surface each adapter consumes (bus channels + `SubagentInfo`
-  fields for pi-subagents; store path resolution, atomic-rewrite pattern and
-  JSON shape for pi-tasks), plus an update-tracking checklist. Docs-only; no
-  behavior change.
+  third-party extensions the adapters integrate with**: pi-subagents **0.27.0**
+  (tested end-to-end 2026-12-17; was 0.26.3) and pi-tasks **0.9.1** (current).
+  Records the exact public surface each adapter consumes (bus channels +
+  `SubagentInfo` fields for pi-subagents; store path resolution,
+  atomic-rewrite pattern and JSON shape for pi-tasks), plus an
+  update-tracking checklist.
+
+### Fixed
+
+- **The subagents viewer no longer hides itself when pi-subagents loads
+  before the bridge.** `subagents:ready` is emitted from pi-subagents' own
+  `session_start` and the bus does not queue: when the extension loaded
+  first (the lab agent dir's alphabetical order does exactly that), the
+  bridge attached its listener after the emit and reported
+  `supported: false` forever — the 🤖 button never appeared on a
+  fully-working session. The `rpc:list` snapshot now doubles as an active
+  liveness probe (a successful reply flips the capability flag, on a
+  documented channel), the bridge probes right after attach and pushes the
+  roster when the capability flips, and the ready listener pushes too
+  (capability can flip with no agent ever spawning). Caught by the new
+  `test-lab/e2e/subagents.spec.js` — the regression gate for bumping the
+  targeted pi-subagents version; the lab now links pi-subagents into its
+  agent dir and the mock LLM gained an `[AGENT]` trigger that spawns a real
+  foreground child. Full lab E2E: 23/23.
 
 ## [1.3.0] - 2026-12-17
 
